@@ -184,19 +184,21 @@ public class UIController : MonoBehaviour
     }
 
     private void HandleAllWavesCompleted()
+{
+    if (isGameEnded) return;
+    if (GameManager.Instance == null) return;
+
+    if (GameManager.Instance.Hp <= 0)
     {
-        if (isGameEnded) return;
-        if (GameManager.Instance == null) return;
-
-        if (GameManager.Instance.Hp <= 0)
-        {
-            ShowPanel(LosePanel);
-            return;
-        }
-
-        ShowPanel(winPanel);
+        ShowPanel(LosePanel);
+        return;
     }
 
+    string currentSceneName = SceneManager.GetActiveScene().name;
+    MapProgressManager.MarkMapCompleted(currentSceneName);
+
+    ShowPanel(winPanel);
+}
     public void ShowPanel(GameObject panel)
     {
         if (panel == null) return;

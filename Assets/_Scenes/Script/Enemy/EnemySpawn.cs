@@ -10,6 +10,12 @@ public class EnemySpawn : MonoBehaviour
     [Header("Wave")]
     [SerializeField] private Wavedata[] waves;
     [SerializeField] private int currentWaveIndex;
+    [Tooltip("Tự kích hoạt wave đầu tiên khi vào màn nếu chưa bấm nút UI.")]
+    [SerializeField] private bool autoStartFirstWave = true;
+    [Tooltip("Tự chuyển sang wave tiếp theo sau khi dọn sạch wave hiện tại.")]
+    [SerializeField] private bool autoAdvanceWaves = true;
+    [Tooltip("Thời gian chờ (giây) trước khi tự động sang wave tiếp theo.")]
+    [SerializeField] private float delayBetweenWaves = 3f;
 
     public int CurrentWaveIndex => currentWaveIndex;
 
@@ -33,6 +39,8 @@ public class EnemySpawn : MonoBehaviour
     private bool waveRunning;
     private bool allWavesCompleted;
     private bool hasSpawnError;
+    private bool waitingNextWave;
+    private float nextWaveTimer;
 
     private Dictionary<EnemyType, ObjectPooler> poolDictionary;
 
@@ -47,10 +55,13 @@ public class EnemySpawn : MonoBehaviour
 
     private readonly List<GroupProgress> activeGroups =
         new List<GroupProgress>();
+
     public bool IsWaveRunning => waveRunning;
+
     public bool CanStartNextWave => initialized &&
         isActiveAndEnabled &&
         !waveRunning &&
+        !waitingNextWave &&
         !allWavesCompleted &&
         !hasSpawnError &&
         GameManager.Instance != null &&
@@ -93,28 +104,63 @@ public class EnemySpawn : MonoBehaviour
         }
 
         initialized = true;
-
-        // Chỉ hiển thị, chưa sinh quái.
         OnWaveChanged?.Invoke(currentWaveIndex);
+
+        if (autoStartFirstWave && !hasStarted)
+        {
+            TriggerStartWave();
+        }
     }
 
+    [ContextMenu("Test Start / Next Wave")]
     public void TriggerStartWave()
     {
+        waitingNextWave = false;
+        nextWaveTimer = 0f;
+
         if (!CanStartNextWave)
+        {
+            LogStartBlockedReason();
             return;
+        }
 
         int nextIndex = hasStarted
             ? currentWaveIndex + 1
             : currentWaveIndex;
 
         if (nextIndex >= waves.Length)
+        {
+            Debug.LogWarning("Đã hết danh sách Wave.", this);
             return;
+        }
 
         if (!ValidateWave(waves[nextIndex]))
             return;
 
         currentWaveIndex = nextIndex;
         BeginCurrentWave();
+    }
+
+    private void LogStartBlockedReason()
+    {
+        if (!initialized)
+            Debug.LogWarning("[EnemySpawn] Chưa khởi tạo xong (initialized = false).", this);
+        else if (!isActiveAndEnabled)
+            Debug.LogWarning("[EnemySpawn] Component hoặc GameObject đang bị tắt.", this);
+        else if (waveRunning)
+            Debug.LogWarning("[EnemySpawn] Wave hiện tại đang chạy.", this);
+        else if (allWavesCompleted)
+            Debug.LogWarning("[EnemySpawn] Đã hoàn thành tất cả Wave.", this);
+        else if (hasSpawnError)
+            Debug.LogWarning("[EnemySpawn] Đang có lỗi spawn trước đó.", this);
+        else if (GameManager.Instance == null)
+            Debug.LogWarning("[EnemySpawn] GameManager.Instance đang null.", this);
+        else if (GameManager.Instance.Hp <= 0)
+            Debug.LogWarning("[EnemySpawn] HP <= 0 nên không thể bắt đầu Wave.", this);
+        else if (Time.timeScale <= 0f)
+            Debug.LogWarning("[EnemySpawn] Time.timeScale đang <= 0 (game đang pause).", this);
+        else if (UIController.Instance != null && UIController.Instance.IsGameplayBlocked)
+            Debug.LogWarning("[EnemySpawn] UIController.Instance.IsGameplayBlocked đang bật.", this);
     }
 
     private bool ValidateWave(Wavedata wave)
@@ -151,6 +197,8 @@ public class EnemySpawn : MonoBehaviour
     {
         hasStarted = true;
         waveRunning = true;
+        waitingNextWave = false;
+        nextWaveTimer = 0f;
 
         spawncouter = 0;
         enemiesRemoved = 0;
@@ -176,7 +224,6 @@ public class EnemySpawn : MonoBehaviour
     private void Update()
     {
         if (!initialized ||
-            !waveRunning ||
             allWavesCompleted ||
             hasSpawnError)
         {
@@ -194,6 +241,22 @@ public class EnemySpawn : MonoBehaviour
 
         if (UIController.Instance != null &&
             UIController.Instance.IsGameplayBlocked)
+        {
+            return;
+        }
+
+        if (waitingNextWave)
+        {
+            nextWaveTimer -= Time.deltaTime;
+            if (nextWaveTimer <= 0f)
+            {
+                waitingNextWave = false;
+                TriggerStartWave();
+            }
+            return;
+        }
+
+        if (!waveRunning)
         {
             return;
         }
@@ -249,9 +312,11 @@ public class EnemySpawn : MonoBehaviour
             allWavesCompleted = true;
             OnAllWavesCompleted?.Invoke();
         }
-
-        // Nếu chưa phải Wave cuối:
-        // giữ trạng thái chờ vô hạn cho tới khi bấm nút.
+        else if (autoAdvanceWaves)
+        {
+            waitingNextWave = true;
+            nextWaveTimer = Mathf.Max(0f, delayBetweenWaves);
+        }
     }
 
     private void HandleEnemyReachEnd(EnemyData data)

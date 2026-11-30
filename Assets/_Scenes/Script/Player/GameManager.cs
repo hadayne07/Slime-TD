@@ -70,7 +70,6 @@ public class GameManager : MonoBehaviour
         if (data == null) return;
 
         hp = Mathf.Max(0, hp - data.Damage);
-
         CurrentHp?.Invoke(hp);
     }
 
@@ -89,7 +88,6 @@ public class GameManager : MonoBehaviour
         }
 
         gold += amount;
-
         CurrentGold?.Invoke(gold);
     }
 
@@ -106,7 +104,6 @@ public class GameManager : MonoBehaviour
         }
 
         gold -= cost;
-
         CurrentGold?.Invoke(gold);
 
         return true;
@@ -125,7 +122,6 @@ public class GameManager : MonoBehaviour
     public void SetGameSpeed(float newSpeed)
     {
         gamespeed = Mathf.Max(0f, newSpeed);
-
         SetTimeScale(gamespeed);
     }
 }

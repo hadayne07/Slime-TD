@@ -43,24 +43,26 @@
     <UnityVersion>6000.3.23f1</UnityVersion>
   </PropertyGroup>
   <ItemGroup>
-    <Analyzer Include="C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\Extensions\Microsoft\Visual Studio Tools for Unity\Analyzers\Microsoft.Unity.Analyzers.dll" />
+    <Analyzer Include="C:\Users\Pheroin\.vscode\extensions\visualstudiotoolsforunity.vstuc-1.3.2\Analyzers\Microsoft.Unity.Analyzers.dll" />
     <Analyzer Include="C:\Program Files\Unity\Hub\Editor\6000.3.23f1\Editor\Data\Tools\BuildPipeline\Unity.SourceGenerators\Unity.SourceGenerators.dll" />
     <Analyzer Include="C:\Program Files\Unity\Hub\Editor\6000.3.23f1\Editor\Data\Tools\BuildPipeline\Unity.SourceGenerators\Unity.Properties.SourceGenerator.dll" />
     <Analyzer Include="C:\Program Files\Unity\Hub\Editor\6000.3.23f1\Editor\Data\Tools\BuildPipeline\Unity.SourceGenerators\Unity.UIToolkit.SourceGenerator.dll" />
-    <Analyzer Include="C:\Users\Admin\Slime-TD\Library\PackageCache\com.unity.ai.inference@9a123aee5df7\Runtime\Core\SourceGenerator\SourceGenerators.dll" />
-    <Analyzer Include="C:\Users\Admin\Slime-TD\Library\PackageCache\com.unity.pipeline@363b8bb9e91d\Runtime\Analyzers\IlInterpreterAnalyzer.dll" />
-    <Analyzer Include="C:\Users\Admin\Slime-TD\Library\PackageCache\com.unity.dt.app-ui@8ac7e730dd5d\Runtime\SourceGenerators\netstandard2.0\EnumToLowerCase.dll" />
-    <Analyzer Include="C:\Users\Admin\Slime-TD\Library\PackageCache\com.unity.dt.app-ui@8ac7e730dd5d\Runtime\MVVM\SourceGenerators\netstandard2.0\MVVMSourceGenerators.dll" />
+    <Analyzer Include="D:\GameProjects\Slime-TD\Library\PackageCache\com.unity.ai.inference@9a123aee5df7\Runtime\Core\SourceGenerator\SourceGenerators.dll" />
+    <Analyzer Include="D:\GameProjects\Slime-TD\Library\PackageCache\com.unity.pipeline@363b8bb9e91d\Runtime\Analyzers\IlInterpreterAnalyzer.dll" />
+    <Analyzer Include="D:\GameProjects\Slime-TD\Library\PackageCache\com.unity.dt.app-ui@8ac7e730dd5d\Runtime\SourceGenerators\netstandard2.0\EnumToLowerCase.dll" />
+    <Analyzer Include="D:\GameProjects\Slime-TD\Library\PackageCache\com.unity.dt.app-ui@8ac7e730dd5d\Runtime\MVVM\SourceGenerators\netstandard2.0\MVVMSourceGenerators.dll" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerPlacementManager.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerDragItem.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\EnemyDt\Enemy Data.cs" />
+    <Compile Include="Assets\_Scenes\Script\DifficultyManager.cs" />
     <Compile Include="Assets\_Scenes\Script\Enemy\EnemyStatus.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerShoot.cs" />
     <Compile Include="Assets\_Scenes\Script\UIController\UIController.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\BulletIce.cs" />
     <Compile Include="Assets\_Scenes\Script\Player\GameManager.cs" />
+    <Compile Include="Assets\_Scenes\Script\ElementType.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\Bullet.cs" />
     <Compile Include="Assets\_Scenes\Script\Enemy\EnemyType.cs" />
     <Compile Include="Assets\_Scenes\Script\Enemy\EnemySpawn.cs" />
@@ -71,12 +73,15 @@
     <Compile Include="Assets\_Scenes\Script\MatchRecorder.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerCtrl.cs" />
     <Compile Include="Assets\NewMonoBehaviour.cs" />
+    <Compile Include="Assets\_Scenes\mode.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\TowerDt\TowerData.cs" />
     <Compile Include="Assets\_Scenes\Script\Enemy\Enemy Group.cs" />
     <Compile Include="Assets\_Scenes\MainMenu.cs" />
     <Compile Include="Assets\_Scenes\Script\Waves\Wave data.cs" />
+    <Compile Include="Assets\_Scenes\MapSelectionUI.cs" />
     <Compile Include="Assets\_Scenes\Script\Player\Path\Path.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerClickSelector.cs" />
+    <Compile Include="Assets\_Scenes\MainMenuController.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerTarget.cs" />
     <Compile Include="Assets\_Scenes\Script\ScriptableObject\Tower\TowerCard.cs" />
   </ItemGroup>

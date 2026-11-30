@@ -9,8 +9,20 @@ EditorBuildSettings:
     path: Assets/_Scenes/Main Menu.unity
     guid: 19482e005ba06a0428c2f2cfc7d413f5
   - enabled: 1
+    path: Assets/_Scenes/Difficult mode.unity
+    guid: 4d3e4623faf20ad42b6f8f9f568b538a
+  - enabled: 1
+    path: Assets/_Scenes/MapSelectionUI.unity
+    guid: 2d8f058d98354b0459a2d00ef894b409
+  - enabled: 1
     path: Assets/_Scenes/Map1.unity
     guid: 8c9cfa26abfee488c85f1582747f6a02
+  - enabled: 1
+    path: Assets/_Scenes/Map2.unity
+    guid: 06f00e8dcc567b94092134024f6dd86a
+  - enabled: 1
+    path: Assets/_Scenes/Map3.unity
+    guid: fd991a7fe8bf9194da0d98d66713b79a
   m_configObjects:
     com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 2bcd2660ca9b64942af0de543d8d7100, type: 3}
