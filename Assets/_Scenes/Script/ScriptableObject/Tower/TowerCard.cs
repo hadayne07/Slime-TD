@@ -10,7 +10,7 @@ public class TowerCard : MonoBehaviour,
     IEndDragHandler
 {
     [SerializeField] private Image towerImage;
-    [SerializeField] private TMP_Text cost;
+
     private readonly List<RaycastResult> uiHits = new List<RaycastResult>();
     [SerializeField] private TowerPlacementManager placementManager;
 
@@ -31,7 +31,7 @@ public class TowerCard : MonoBehaviour,
         towerData = data;
 
         towerImage.sprite = data.Spritelv1;
-        cost.text = data.Cost.ToString();
+
     }
 
     public void OnBeginDrag(PointerEventData eventData)
