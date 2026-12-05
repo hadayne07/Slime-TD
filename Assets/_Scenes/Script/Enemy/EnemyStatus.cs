@@ -210,28 +210,6 @@ public class EnemyStatus : MonoBehaviour
             return baseHitDamage * 0.15f;
         }
 
-        // 3. Explosive + Strong: Làm chậm mạnh + nổ lan
-        if (IsPair(ElementType.Explosive, ElementType.Strong))
-        {
-            ApplySlowEffect(MaxSlowPercent, 1.5f);
-            DealSplashDamage(baseHitDamage * 0.5f, 2.2f);
-            return baseHitDamage * 0.2f;
-        }
-
-        // 4. Fire + Fast: Đốt mạnh theo thời gian (Burn)
-        if (IsPair(ElementType.Fire, ElementType.Fast))
-        {
-            ApplyBurn(Mathf.Max(6f, baseHitDamage * 0.35f), 2.5f, 1f);
-            return baseHitDamage * 0.15f;
-        }
-
-        // 5. Ice + Fast: Làm chậm tối đa + sát thương cộng thêm
-        if (IsPair(ElementType.Ice, ElementType.Fast))
-        {
-            ApplySlowEffect(MaxSlowPercent, 2.5f);
-            return baseHitDamage * 0.2f;
-        }
-
         return baseHitDamage * 0.1f;
     }
 
@@ -252,7 +230,59 @@ public class EnemyStatus : MonoBehaviour
                 break;
         }
     }
+private ElementRelation EvaluateElementRelation(ElementType towerElement)
+{
+    if (data == null || data.enemyElement == EnemyElement.Neutral)
+        return ElementRelation.Neutral;
 
+    // Quái Nhanh (Fast): khắc hệ là Ice, kháng/tương đồng là Fast
+    if (data.enemyElement == EnemyElement.Fast)
+    {
+        if (towerElement == ElementType.Fast)
+            return ElementRelation.SameElement;
+
+        if (towerElement == ElementType.Ice)
+            return ElementRelation.Weakness;
+
+        return ElementRelation.Neutral;
+    }
+
+    // Quái Trâu (Armor): khắc hệ là Strong, kháng/tương đồng là Explosive
+    if (data.enemyElement == EnemyElement.Armor)
+    {
+        if (towerElement == ElementType.Explosive)
+            return ElementRelation.SameElement;
+
+        if (towerElement == ElementType.Strong)
+            return ElementRelation.Weakness;
+
+        return ElementRelation.Neutral;
+    }
+
+    return ElementRelation.Neutral;
+}
+
+private float GetRelationDamageMultiplier(ElementRelation relation, GameDifficulty diff)
+{
+    if (relation == ElementRelation.SameElement)
+    {
+        if (diff == GameDifficulty.Hard) return 0.5f;
+        if (diff == GameDifficulty.Medium) return 0.75f;
+    }
+
+    return 1.0f;
+}
+
+private float GetRelationEffectDurationMultiplier(ElementRelation relation, GameDifficulty diff)
+{
+    if (relation == ElementRelation.Weakness)
+    {
+        if (diff == GameDifficulty.Hard) return 1.6f;
+        if (diff == GameDifficulty.Medium) return 1.3f;
+    }
+
+    return 1.0f;
+}
     private void DealSplashDamage(float splashDamage, float radius)
     {
         if (splashDamage <= 0f || radius <= 0f)
