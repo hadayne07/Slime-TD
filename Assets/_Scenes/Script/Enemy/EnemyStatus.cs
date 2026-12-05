@@ -1,6 +1,5 @@
 ﻿using System;
 using UnityEngine;
-
 public class EnemyStatus : MonoBehaviour
 {
     [Header("Dữ liệu")]
@@ -23,7 +22,7 @@ public class EnemyStatus : MonoBehaviour
 
     private bool isDead;
 
-    public bool IsAlive =>!isDead && hp > 0f && isActiveAndEnabled;
+    public bool IsAlive => !isDead && hp > 0f && isActiveAndEnabled;
 
     // Slow theo phần trăm.
     private const float MaxSlowPercent = 0.4f;
@@ -42,6 +41,15 @@ public class EnemyStatus : MonoBehaviour
     // Sai số nhỏ khi so sánh mốc thời gian.
     private const double BurnTimeEpsilon = 0.000001;
 
+    // Combo nguyên tố (không dùng khắc chế hệ)
+    [Header("Combo nguyên tố")]
+    [SerializeField] private float comboWindow = 3f;
+    private bool hasLastElement;
+    private ElementType lastElement;
+    private float comboTimer;
+    private float vulnerabilityMultiplier = 1f;
+    private float vulnerabilityTimer;
+
     private void Awake()
     {
         if (healthbar != null)
@@ -59,20 +67,23 @@ public class EnemyStatus : MonoBehaviour
             return;
         }
 
+        float diffHpMult = GetDifficultyHpMultiplier();
+
         maxHp = Mathf.Max(
             1f,
-            Mathf.Ceil(data.Hp * waveHpMultiplier)
+            Mathf.Ceil(data.Hp * waveHpMultiplier * diffHpMult)
         );
 
         hp = maxHp;
         isDead = false;
 
-        currentSpeed = data.Speed;
         activeSlowPercent = 0f;
         slowExpiresAt = 0f;
 
         ResetBurn();
+        ResetComboState();
 
+        RecalculateCurrentSpeed();
         UpdateHealthBar();
     }
 
@@ -81,24 +92,27 @@ public class EnemyStatus : MonoBehaviour
         if (!IsAlive || Time.deltaTime <= 0f)
             return;
 
+        UpdateComboTimers(Time.deltaTime);
         UpdateSlow();
         UpdateBurn();
     }
+
     private void OnDisable()
     {
         ResetBurn();
+        ResetComboState();
 
         activeSlowPercent = 0f;
         slowExpiresAt = 0f;
 
         if (data != null)
         {
-            currentSpeed = data.Speed;
+            currentSpeed = data.Speed * GetDifficultySpeedMultiplier();
         }
     }
 
     // Wave 1–10: HP cơ bản.
-    // Từ Wave 11: mỗi Wave tăng thêm 10% HP cơ bản.
+    // Từ Wave 11: mỗi Wave tăng thêm 3% HP cơ bản theo code hiện tại.
     public void PrepareForWave(int waveNumber)
     {
         waveHpMultiplier =
@@ -110,13 +124,183 @@ public class EnemyStatus : MonoBehaviour
         if (!IsAlive || dame <= 0f)
             return;
 
-        hp = Mathf.Max(0f, hp - dame);
+        float finalDamage = dame * vulnerabilityMultiplier;
+        hp = Mathf.Max(0f, hp - finalDamage);
         UpdateHealthBar();
 
         if (hp <= 0f)
         {
             Die();
         }
+    }
+
+    // Gọi hàm này từ đạn/tháp có nguyên tố
+    public void ReceiveElementalHit(float rawDamage, ElementType element)
+    {
+        if (!IsAlive || rawDamage <= 0f)
+            return;
+
+        GameDifficulty diff = GetCurrentDifficulty();
+        float totalDamage = rawDamage;
+
+        if (diff == GameDifficulty.Easy)
+        {
+            // Easy: tắt combo, hiệu ứng nhẹ (0.7x)
+            ApplyBaseElementEffect(element, rawDamage, 0.7f);
+            TakeDame(totalDamage);
+            return;
+        }
+
+        if (diff == GameDifficulty.Medium)
+        {
+            // Medium: combo cơ bản (+15% sát thương khi nối 2 hệ khác nhau)
+            if (TryConsumeDifferentElement(element))
+            {
+                totalDamage += rawDamage * 0.15f;
+            }
+
+            ApplyBaseElementEffect(element, rawDamage, 1f);
+            TakeDame(totalDamage);
+            return;
+        }
+
+        // Hard: bật đủ 5 combo nguyên tố
+        if (TryConsumeDifferentElement(element))
+        {
+            totalDamage += TriggerHardCombo(lastElement, element, rawDamage);
+        }
+
+        ApplyBaseElementEffect(element, rawDamage, 1f);
+        TakeDame(totalDamage);
+    }
+
+    private bool TryConsumeDifferentElement(ElementType currentElement)
+    {
+        if (hasLastElement && lastElement != currentElement)
+        {
+            hasLastElement = false;
+            comboTimer = 0f;
+            return true;
+        }
+
+        lastElement = currentElement;
+        hasLastElement = true;
+        comboTimer = comboWindow;
+        return false;
+    }
+
+    private float TriggerHardCombo(ElementType first, ElementType second, float baseHitDamage)
+    {
+        bool IsPair(ElementType a, ElementType b) =>
+            (first == a && second == b) || (first == b && second == a);
+
+        // 1. Fire + Explosive: Nổ lan sát thương phụ
+        if (IsPair(ElementType.Fire, ElementType.Explosive))
+        {
+            DealSplashDamage(baseHitDamage * 0.6f, 2.5f);
+            return baseHitDamage * 0.25f;
+        }
+
+        // 2. Ice + Strong: Làm chậm sâu + tăng sát thương nhận vào
+        if (IsPair(ElementType.Ice, ElementType.Strong))
+        {
+            ApplySlowEffect(MaxSlowPercent, 2.0f);
+            vulnerabilityMultiplier = Mathf.Max(vulnerabilityMultiplier, 1.25f);
+            vulnerabilityTimer = Mathf.Max(vulnerabilityTimer, 3.0f);
+            return baseHitDamage * 0.15f;
+        }
+
+        // 3. Explosive + Strong: Làm chậm mạnh + nổ lan
+        if (IsPair(ElementType.Explosive, ElementType.Strong))
+        {
+            ApplySlowEffect(MaxSlowPercent, 1.5f);
+            DealSplashDamage(baseHitDamage * 0.5f, 2.2f);
+            return baseHitDamage * 0.2f;
+        }
+
+        // 4. Fire + Fast: Đốt mạnh theo thời gian (Burn)
+        if (IsPair(ElementType.Fire, ElementType.Fast))
+        {
+            ApplyBurn(Mathf.Max(6f, baseHitDamage * 0.35f), 2.5f, 1f);
+            return baseHitDamage * 0.15f;
+        }
+
+        // 5. Ice + Fast: Làm chậm tối đa + sát thương cộng thêm
+        if (IsPair(ElementType.Ice, ElementType.Fast))
+        {
+            ApplySlowEffect(MaxSlowPercent, 2.5f);
+            return baseHitDamage * 0.2f;
+        }
+
+        return baseHitDamage * 0.1f;
+    }
+
+    private void ApplyBaseElementEffect(ElementType element, float baseDamage, float effectMult)
+    {
+        switch (element)
+        {
+            case ElementType.Ice:
+                ApplySlowEffect(0.25f * effectMult, 1.5f);
+                break;
+
+            case ElementType.Fire:
+                ApplyBurn(Mathf.Max(3f, 5f * effectMult), 1.5f, 1f);
+                break;
+
+            case ElementType.Explosive:
+                DealSplashDamage(Mathf.Max(2f, baseDamage * 0.25f * effectMult), 1.5f);
+                break;
+        }
+    }
+
+    private void DealSplashDamage(float splashDamage, float radius)
+    {
+        if (splashDamage <= 0f || radius <= 0f)
+            return;
+
+        Collider2D[] hits = Physics2D.OverlapCircleAll(transform.position, radius);
+        foreach (Collider2D col in hits)
+        {
+            if (col.gameObject == gameObject)
+                continue;
+
+            EnemyStatus other = col.GetComponent<EnemyStatus>();
+            if (other != null && other.IsAlive)
+            {
+                other.TakeDame(splashDamage);
+            }
+        }
+    }
+
+    private void UpdateComboTimers(float dt)
+    {
+        if (hasLastElement && comboTimer > 0f)
+        {
+            comboTimer -= dt;
+            if (comboTimer <= 0f)
+            {
+                hasLastElement = false;
+                comboTimer = 0f;
+            }
+        }
+
+        if (vulnerabilityTimer > 0f)
+        {
+            vulnerabilityTimer -= dt;
+            if (vulnerabilityTimer <= 0f)
+            {
+                vulnerabilityMultiplier = 1f;
+                vulnerabilityTimer = 0f;
+            }
+        }
+    }
+
+    private void ResetComboState()
+    {
+        hasLastElement = false;
+        comboTimer = 0f;
+        vulnerabilityMultiplier = 1f;
+        vulnerabilityTimer = 0f;
     }
 
     private void Die()
@@ -166,19 +350,17 @@ public class EnemyStatus : MonoBehaviour
             activeSlowPercent = 0f;
         }
 
-        // Lấy mức mạnh nhất, không cộng dồn.
         activeSlowPercent = Mathf.Max(
             activeSlowPercent,
             slowPercent
         );
 
-        // Đòn mới có thể kéo dài hiệu ứng.
         slowExpiresAt = Mathf.Max(
             slowExpiresAt,
             Time.time + duration
         );
 
-        currentSpeed = data.Speed * (1f - activeSlowPercent);
+        RecalculateCurrentSpeed();
     }
 
     private void UpdateSlow()
@@ -191,24 +373,30 @@ public class EnemyStatus : MonoBehaviour
             activeSlowPercent = 0f;
             slowExpiresAt = 0f;
 
-            currentSpeed = data.Speed;
+            RecalculateCurrentSpeed();
         }
+    }
+
+    private void RecalculateCurrentSpeed()
+    {
+        if (data == null)
+            return;
+
+        currentSpeed = data.Speed * GetDifficultySpeedMultiplier() * (1f - activeSlowPercent);
     }
 
     // ================= BURN =================
 
     public void ApplyBurn(
-     float damage,
-     float duration,
-     float tickInterval = 1f)
+        float damage,
+        float duration,
+        float tickInterval = 1f)
     {
         if (!IsAlive || damage <= 0f || duration <= 0f)
             return;
 
-        // Xử lý các tick đã đến hạn trước khi nhận burn mới.
         UpdateBurn();
 
-        // Tick burn vừa xử lý có thể đã giết quái.
         if (!IsAlive)
             return;
 
@@ -226,10 +414,8 @@ public class EnemyStatus : MonoBehaviour
         }
         else
         {
-            // Đòn yếu hơn không ghi đè damage mạnh hơn.
             burnDamage = Mathf.Max(burnDamage, damage);
 
-            // Gia hạn mà không lùi lịch tick đang chạy.
             burnExpiresAt = Math.Max(
                 burnExpiresAt,
                 now + duration
@@ -244,8 +430,6 @@ public class EnemyStatus : MonoBehaviour
 
         double now = Time.timeAsDouble;
 
-        // Xử lý tất cả tick đã đến hạn, kể cả tick cuối
-        // nếu frame hiện tại chạy muộn hơn thời điểm hết burn.
         while (
             isBurning &&
             IsAlive &&
@@ -254,7 +438,6 @@ public class EnemyStatus : MonoBehaviour
         {
             float damageThisTick = burnDamage;
 
-            // Tăng lịch trước khi gây damage.
             nextBurnTickAt += burnTickInterval;
 
             TakeDame(damageThisTick);
@@ -275,5 +458,47 @@ public class EnemyStatus : MonoBehaviour
 
         nextBurnTickAt = 0d;
         burnExpiresAt = 0d;
+    }
+
+    // ================= ĐỘ KHÓ =================
+
+    private GameDifficulty GetCurrentDifficulty()
+    {
+        if (DifficultyManager.Instance != null)
+        {
+            return DifficultyManager.Instance.CurrentDifficulty;
+        }
+
+        return GameDifficulty.Medium;
+    }
+
+    private float GetDifficultyHpMultiplier()
+    {
+        if (DifficultyManager.Instance != null)
+        {
+            return DifficultyManager.Instance.GetHpMultiplier();
+        }
+
+        switch (GetCurrentDifficulty())
+        {
+            case GameDifficulty.Easy: return 0.7f;
+            case GameDifficulty.Hard: return 1.35f;
+            default: return 1.0f;
+        }
+    }
+
+    private float GetDifficultySpeedMultiplier()
+    {
+        if (DifficultyManager.Instance != null)
+        {
+            return DifficultyManager.Instance.GetSpeedMultiplier();
+        }
+
+        switch (GetCurrentDifficulty())
+        {
+            case GameDifficulty.Easy: return 0.85f;
+            case GameDifficulty.Hard: return 1.2f;
+            default: return 1.0f;
+        }
     }
 }
