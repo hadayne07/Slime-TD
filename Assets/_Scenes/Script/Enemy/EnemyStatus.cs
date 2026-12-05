@@ -209,7 +209,11 @@ public class EnemyStatus : MonoBehaviour
             vulnerabilityTimer = Mathf.Max(vulnerabilityTimer, 3.0f);
             return baseHitDamage * 0.15f;
         }
-
+        if (IsElementPair(previousElement, element, ElementType.Ice, ElementType.Fire))
+                {
+                    ClearSlowEffect();
+                    return;
+                }
         return baseHitDamage * 0.1f;
     }
 
