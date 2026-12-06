@@ -7,3 +7,10 @@ public enum EnemyType
     Red,
     Boss
 }
+
+public enum EnemyElement
+{
+    Neutral,
+    Fast,
+    Armor
+}

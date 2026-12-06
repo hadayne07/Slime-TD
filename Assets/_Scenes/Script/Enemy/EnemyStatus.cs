@@ -1,5 +1,13 @@
-﻿using System;
+using System;
 using UnityEngine;
+
+public enum ElementRelation
+{
+    Neutral,
+    SameElement,
+    Weakness
+}
+
 public class EnemyStatus : MonoBehaviour
 {
     [Header("Dữ liệu")]
@@ -41,7 +49,7 @@ public class EnemyStatus : MonoBehaviour
     // Sai số nhỏ khi so sánh mốc thời gian.
     private const double BurnTimeEpsilon = 0.000001;
 
-    // Combo nguyên tố (không dùng khắc chế hệ)
+    // Combo nguyên tố
     [Header("Combo nguyên tố")]
     [SerializeField] private float comboWindow = 3f;
     private bool hasLastElement;
@@ -141,12 +149,16 @@ public class EnemyStatus : MonoBehaviour
             return;
 
         GameDifficulty diff = GetCurrentDifficulty();
-        float totalDamage = rawDamage;
+        ElementRelation relation = EvaluateElementRelation(element);
+        float relationDmgMult = GetRelationDamageMultiplier(relation, diff);
+        float relationDurMult = GetRelationEffectDurationMultiplier(relation, diff);
+
+        float totalDamage = rawDamage * relationDmgMult;
 
         if (diff == GameDifficulty.Easy)
         {
             // Easy: tắt combo, hiệu ứng nhẹ (0.7x)
-            ApplyBaseElementEffect(element, rawDamage, 0.7f);
+            ApplyBaseElementEffect(element, rawDamage, 0.7f * relationDurMult);
             TakeDame(totalDamage);
             return;
         }
@@ -159,18 +171,18 @@ public class EnemyStatus : MonoBehaviour
                 totalDamage += rawDamage * 0.15f;
             }
 
-            ApplyBaseElementEffect(element, rawDamage, 1f);
+            ApplyBaseElementEffect(element, rawDamage, 1f * relationDurMult);
             TakeDame(totalDamage);
             return;
         }
 
-        // Hard: bật đủ 5 combo nguyên tố
+        // Hard: bật combo nguyên tố + khắc hệ
         if (TryConsumeDifferentElement(element))
         {
             totalDamage += TriggerHardCombo(lastElement, element, rawDamage);
         }
 
-        ApplyBaseElementEffect(element, rawDamage, 1f);
+        ApplyBaseElementEffect(element, rawDamage, 1f * relationDurMult);
         TakeDame(totalDamage);
     }
 
@@ -209,11 +221,14 @@ public class EnemyStatus : MonoBehaviour
             vulnerabilityTimer = Mathf.Max(vulnerabilityTimer, 3.0f);
             return baseHitDamage * 0.15f;
         }
-        if (IsElementPair(previousElement, element, ElementType.Ice, ElementType.Fire))
-                {
-                    ClearSlowEffect();
-                    return;
-                }
+
+        // 3. Ice + Fire: Xóa hiệu ứng làm chậm hiện tại và gây sát thương sốc nhẹ
+        if (IsPair(ElementType.Ice, ElementType.Fire))
+        {
+            ClearSlowEffect();
+            return baseHitDamage * 0.1f;
+        }
+
         return baseHitDamage * 0.1f;
     }
 
@@ -234,59 +249,61 @@ public class EnemyStatus : MonoBehaviour
                 break;
         }
     }
-private ElementRelation EvaluateElementRelation(ElementType towerElement)
-{
-    if (data == null || data.enemyElement == EnemyElement.Neutral)
+
+    private ElementRelation EvaluateElementRelation(ElementType towerElement)
+    {
+        if (data == null || data.enemyElement == EnemyElement.Neutral)
+            return ElementRelation.Neutral;
+
+        // Quái Nhanh (Fast): khắc hệ là Ice, kháng/tương đồng là Fast
+        if (data.enemyElement == EnemyElement.Fast)
+        {
+            if (towerElement == ElementType.Fast)
+                return ElementRelation.SameElement;
+
+            if (towerElement == ElementType.Ice)
+                return ElementRelation.Weakness;
+
+            return ElementRelation.Neutral;
+        }
+
+        // Quái Trâu (Armor): khắc hệ là Strong, kháng/tương đồng là Explosive
+        if (data.enemyElement == EnemyElement.Armor)
+        {
+            if (towerElement == ElementType.Explosive)
+                return ElementRelation.SameElement;
+
+            if (towerElement == ElementType.Strong)
+                return ElementRelation.Weakness;
+
+            return ElementRelation.Neutral;
+        }
+
         return ElementRelation.Neutral;
-
-    // Quái Nhanh (Fast): khắc hệ là Ice, kháng/tương đồng là Fast
-    if (data.enemyElement == EnemyElement.Fast)
-    {
-        if (towerElement == ElementType.Fast)
-            return ElementRelation.SameElement;
-
-        if (towerElement == ElementType.Ice)
-            return ElementRelation.Weakness;
-
-        return ElementRelation.Neutral;
     }
 
-    // Quái Trâu (Armor): khắc hệ là Strong, kháng/tương đồng là Explosive
-    if (data.enemyElement == EnemyElement.Armor)
+    private float GetRelationDamageMultiplier(ElementRelation relation, GameDifficulty diff)
     {
-        if (towerElement == ElementType.Explosive)
-            return ElementRelation.SameElement;
+        if (relation == ElementRelation.SameElement)
+        {
+            if (diff == GameDifficulty.Hard) return 0.5f;
+            if (diff == GameDifficulty.Medium) return 0.75f;
+        }
 
-        if (towerElement == ElementType.Strong)
-            return ElementRelation.Weakness;
-
-        return ElementRelation.Neutral;
+        return 1.0f;
     }
 
-    return ElementRelation.Neutral;
-}
-
-private float GetRelationDamageMultiplier(ElementRelation relation, GameDifficulty diff)
-{
-    if (relation == ElementRelation.SameElement)
+    private float GetRelationEffectDurationMultiplier(ElementRelation relation, GameDifficulty diff)
     {
-        if (diff == GameDifficulty.Hard) return 0.5f;
-        if (diff == GameDifficulty.Medium) return 0.75f;
+        if (relation == ElementRelation.Weakness)
+        {
+            if (diff == GameDifficulty.Hard) return 1.6f;
+            if (diff == GameDifficulty.Medium) return 1.3f;
+        }
+
+        return 1.0f;
     }
 
-    return 1.0f;
-}
-
-private float GetRelationEffectDurationMultiplier(ElementRelation relation, GameDifficulty diff)
-{
-    if (relation == ElementRelation.Weakness)
-    {
-        if (diff == GameDifficulty.Hard) return 1.6f;
-        if (diff == GameDifficulty.Medium) return 1.3f;
-    }
-
-    return 1.0f;
-}
     private void DealSplashDamage(float splashDamage, float radius)
     {
         if (splashDamage <= 0f || radius <= 0f)
@@ -394,6 +411,13 @@ private float GetRelationEffectDurationMultiplier(ElementRelation relation, Game
             Time.time + duration
         );
 
+        RecalculateCurrentSpeed();
+    }
+
+    private void ClearSlowEffect()
+    {
+        activeSlowPercent = 0f;
+        slowExpiresAt = 0f;
         RecalculateCurrentSpeed();
     }
 
@@ -516,7 +540,7 @@ private float GetRelationEffectDurationMultiplier(ElementRelation relation, Game
         switch (GetCurrentDifficulty())
         {
             case GameDifficulty.Easy: return 0.7f;
-            case GameDifficulty.Hard: return 1.35f;
+            case GameDifficulty.Hard: return 1.5f;
             default: return 1.0f;
         }
     }
@@ -531,7 +555,7 @@ private float GetRelationEffectDurationMultiplier(ElementRelation relation, Game
         switch (GetCurrentDifficulty())
         {
             case GameDifficulty.Easy: return 0.85f;
-            case GameDifficulty.Hard: return 1.2f;
+            case GameDifficulty.Hard: return 1.3f;
             default: return 1.0f;
         }
     }
