@@ -41,6 +41,7 @@ public class EnemyStatus : MonoBehaviour
 
     private float burnTickInterval = 1f;
     private float burnDamage;
+    private string burnAttackerType;
 
     // Sai số nhỏ khi so sánh mốc thời gian.
     private const double BurnTimeEpsilon = 0.000001;
@@ -116,6 +117,11 @@ public class EnemyStatus : MonoBehaviour
 
     public void TakeDame(float dame)
     {
+        TakeDame(dame, null);
+    }
+
+    public void TakeDame(float dame, string attackerType)
+    {
         if (!IsAlive || dame <= 0f)
             return;
 
@@ -124,18 +130,18 @@ public class EnemyStatus : MonoBehaviour
 
         if (hp <= 0f)
         {
-            Die();
+            Die(attackerType);
         }
     }
 
-    private void Die()
+    private void Die(string attackerType)
     {
         if (isDead)
             return;
 
         isDead = true;
 
-        TelemetryEventLogger.RecordEnemyKill(enemyType);
+        TelemetryEventLogger.RecordEnemyKill(enemyType, attackerType);
         goldplus?.Invoke(data);
         enemyDie?.Invoke(this);
 
@@ -212,6 +218,11 @@ public class EnemyStatus : MonoBehaviour
      float duration,
      float tickInterval = 1f)
     {
+        ApplyBurn(damage, duration, tickInterval, null);
+    }
+
+    public void ApplyBurn(float damage, float duration, float tickInterval, string attackerType)
+    {
         if (!IsAlive || damage <= 0f || duration <= 0f)
             return;
 
@@ -229,6 +240,7 @@ public class EnemyStatus : MonoBehaviour
             isBurning = true;
 
             burnDamage = damage;
+            burnAttackerType = attackerType;
             burnTickInterval = Mathf.Max(0.1f, tickInterval);
 
             nextBurnTickAt = now + burnTickInterval;
@@ -237,7 +249,11 @@ public class EnemyStatus : MonoBehaviour
         else
         {
             // Đòn yếu hơn không ghi đè damage mạnh hơn.
-            burnDamage = Mathf.Max(burnDamage, damage);
+            if (damage > burnDamage)
+            {
+                burnDamage = damage;
+                burnAttackerType = attackerType;
+            }
 
             // Gia hạn mà không lùi lịch tick đang chạy.
             burnExpiresAt = Math.Max(
@@ -267,7 +283,7 @@ public class EnemyStatus : MonoBehaviour
             // Tăng lịch trước khi gây damage.
             nextBurnTickAt += burnTickInterval;
 
-            TakeDame(damageThisTick);
+            TakeDame(damageThisTick, burnAttackerType);
         }
 
         if (isBurning && now >= burnExpiresAt)
@@ -281,6 +297,7 @@ public class EnemyStatus : MonoBehaviour
         isBurning = false;
 
         burnDamage = 0f;
+        burnAttackerType = null;
         burnTickInterval = 1f;
 
         nextBurnTickAt = 0d;

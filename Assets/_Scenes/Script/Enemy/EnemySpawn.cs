@@ -114,6 +114,7 @@ public class EnemySpawn : MonoBehaviour
         if (!ValidateWave(waves[nextIndex]))
             return;
 
+        TelemetryEventLogger.RecordWaveStartRequested();
         currentWaveIndex = nextIndex;
         BeginCurrentWave();
     }
