@@ -8,7 +8,7 @@ public class BulletIce : Bullet
         if (!TryConsumeHit(collision, out EnemyStatus targetEnemy))
             return;
 
-        targetEnemy.TakeDame(towerShoot.currentDame);
+        targetEnemy.TakeDame(towerShoot.currentDame, AttackerType);
 
         if (targetEnemy.IsAlive)
         {
