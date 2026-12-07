@@ -58,6 +58,10 @@ public class Bullet : MonoBehaviour
             : null;
     }
 
+    protected string AttackerType => towerShoot != null && towerShoot.Data != null
+        ? towerShoot.Data.name
+        : null;
+
     protected void FollowTarget()
     {
         // Mất mục tiêu, mục tiêu chết hoặc mất tháp sở hữu.
@@ -115,7 +119,7 @@ public class Bullet : MonoBehaviour
             return;
         }
 
-        targetEnemy.TakeDame(towerShoot.currentDame);
+        targetEnemy.TakeDame(towerShoot.currentDame, AttackerType);
 
         gameObject.SetActive(false);
     }

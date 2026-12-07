@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -11,10 +14,75 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 {
     private const string SchemaVersion = "telemetry-v1";
     private const string DefaultObjectiveId = "defend_core";
+    // Đổi mã này khi phát hành một bộ thông số cân bằng mới.
+    private const string DefaultPatchId = "slime-td-balance-01";
+    private const string LocalParticipantKey = "telemetry.localParticipantId";
+    private const double IdleWindowSeconds = 5d;
+    // Thao tác tức thời mở một khoảng hoạt động 1 giây. Giữ nút kéo dài khoảng đó.
+    private const double InputActivitySeconds = 1d;
 
     public static TelemetryEventLogger Instance { get; private set; }
     public static string SessionId { get; private set; }
     public static event Action<bool> UserActionRecorded;
+
+    internal static DateTime StartedAtUtc => Instance.startedAtUtc;
+    internal static double StartedAtReal => Instance.startedAtReal;
+    internal static string PlayerIdHash => Instance.playerIdHash;
+    internal static string PatchId => Instance.patchId;
+    internal static string PolicyMode => Instance.policyMode;
+    internal static int? CurrentDifficulty => Instance.currentDifficulty;
+    internal static string ActiveSegmentId => Instance.segmentOpen ? Instance.activeSegmentId : null;
+    internal static int CompletedWaves => Instance.completedWaves;
+    internal static string Phase => Instance.sessionEnding || Instance.sessionEnded ? "ended"
+        : Instance.clockPaused ? "paused" : Instance.segmentOpen ? "combat" : "preparation";
+    internal static float GameSpeed => Instance.gameSpeed;
+    internal static bool CanRecordInput => Instance != null && SessionId != null &&
+        !Instance.sessionEnding && !Instance.sessionEnded && Instance.IsInputAvailable;
+    internal static float CombatRealSecondsAt(double now)
+    {
+        Instance.AdvanceClock(now);
+        return (float)Instance.combatRealSeconds;
+    }
+
+    internal static void GetIdleRatio(double now, out float ratio, out bool hasValue)
+    {
+        TelemetryEventLogger logger = Instance;
+        logger.AdvanceClock(now);
+        double cutoff = now - IdleWindowSeconds;
+        double eligibleSeconds = 0d;
+        double activeSeconds = 0d;
+        foreach (InputSlice slice in logger.inputSlices)
+        {
+            double seconds = Math.Max(0d, Math.Min(slice.End, now) - Math.Max(slice.Start, cutoff));
+            eligibleSeconds += seconds;
+            if (slice.Active)
+                activeSeconds += seconds;
+        }
+
+        hasValue = eligibleSeconds > 0d;
+        ratio = hasValue ? Mathf.Clamp01((float)(1d - activeSeconds / eligibleSeconds)) : 0f;
+    }
+
+    private static string nextPlayerIdHash;
+    private static string nextPatchId;
+    private static string nextPolicyMode;
+    private static int? nextInitialDifficulty;
+
+    // Gọi trước khi tải map để gán mã đã băm của người tham gia.
+    // initialDifficulty chỉ có giá trị khi game đã áp dụng một profile tương ứng.
+    public static void ConfigureNextSession(
+        string playerIdHash, string patchId, string policyMode = null, int? initialDifficulty = null)
+    {
+        nextPlayerIdHash = playerIdHash;
+        nextPatchId = patchId;
+        nextPolicyMode = policyMode;
+        nextInitialDifficulty = initialDifficulty;
+    }
+
+    internal static DateTime UtcAt(double realtime)
+    {
+        return StartedAtUtc.AddSeconds(Math.Max(0d, realtime - StartedAtReal));
+    }
 
     [Serializable]
     private sealed class EventRecord
@@ -32,6 +100,13 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         public string deviceClass;
         public string recordedAtUtc;
         public float elapsedRealSeconds;
+        public string phase;
+        public float gameSpeed;
+        public float combatRealSeconds;
+        public float reactionLatency;
+        public bool hasReactionLatency;
+        public float decisionTime;
+        public bool hasDecisionTime;
         public string segmentId;
         public string objectiveId;
 
@@ -129,20 +204,54 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         }
     }
 
+    private struct InputSlice
+    {
+        public double Start;
+        public double End;
+        public bool Active;
+    }
+
+    private readonly List<InputSlice> inputSlices = new List<InputSlice>(16);
+    private double clockAtReal;
+    private double combatRealSeconds;
+    private double unpausedSeconds;
+    private double activeInputUntil;
+    private double? waveButtonAvailableAt;
+    private float gameSpeed;
+    private bool clockPaused;
+    private bool applicationPaused;
+    private bool upgradeInputAvailable;
+    private bool sessionEnding;
+    private LeakTotals segmentLeaks;
+    private LeakTotals sessionLeaks;
+
     private string filePath;
+    private StreamWriter eventWriter;
+    private double nextFlushAt;
+    private bool eventBufferDirty;
     private double startedAtReal;
+    private DateTime startedAtUtc;
+    private int gameplaySceneHandle;
+    private string playerIdHash;
+    private string patchId;
+    private string policyMode;
+    private int? currentDifficulty;
+    private int completedWaves;
+    private int activeWave;
+    private int lastDifficultyWave;
+    private string lastDecisionId;
     private string activeSegmentId;
     private string currentMapId;
     private bool segmentOpen;
     private bool sessionEnded;
-    private LeakTotals segmentLeaks;
-    private LeakTotals sessionLeaks;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
     {
         Instance = null;
-        SessionId = Guid.NewGuid().ToString("N");
+        SessionId = null;
+        UserActionRecorded = null;
+        ConfigureNextSession(null, null);
     }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -166,34 +275,35 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         Instance = this;
         DontDestroyOnLoad(gameObject);
         SceneManager.sceneLoaded += HandleSceneLoaded;
-
-        if (string.IsNullOrEmpty(SessionId))
-            SessionId = Guid.NewGuid().ToString("N");
-
-        Scene activeScene = SceneManager.GetActiveScene();
-        if (IsGameplayScene(activeScene))
-        {
-            BeginSession(activeScene);
-            EnsureMatchRecorder(activeScene);
-        }
+        SceneManager.sceneUnloaded += HandleSceneUnloaded;
     }
 
     private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        if (EnsureSession(scene))
+            EnsureMatchRecorder(scene);
+    }
+
+    private void HandleSceneUnloaded(Scene scene)
+    {
+        if (gameplaySceneHandle == scene.handle)
+            EndSession("left", "left");
+    }
+
+    internal static bool EnsureSession(Scene scene)
+    {
+        TelemetryEventLogger logger = Instance;
+        if (logger == null)
+            return false;
+
+        if (SessionId != null && logger.gameplaySceneHandle == scene.handle)
+            return !logger.sessionEnded;
         if (!IsGameplayScene(scene))
-            return;
+            return false;
 
-        bool newMatch = sessionEnded || string.IsNullOrEmpty(filePath) || currentMapId != scene.name;
-        if (newMatch)
-        {
-            if (!sessionEnded && !string.IsNullOrEmpty(filePath))
-                EndSession("left", "left");
-
-            SessionId = Guid.NewGuid().ToString("N");
-            BeginSession(scene);
-        }
-
-        EnsureMatchRecorder(scene);
+        EndSession("left", "left");
+        logger.BeginSession(scene);
+        return true;
     }
 
     private static bool IsGameplayScene(Scene scene)
@@ -235,30 +345,47 @@ public sealed class TelemetryEventLogger : MonoBehaviour
     private void BeginSession(Scene scene)
     {
         sessionEnded = false;
-        segmentOpen = false;
-        activeSegmentId = null;
+        sessionEnding = false;
         segmentLeaks = default;
         sessionLeaks = default;
+        segmentOpen = false;
+        activeSegmentId = null;
+        activeWave = 0;
+        completedWaves = 0;
+        lastDifficultyWave = 0;
+        lastDecisionId = null;
+        gameplaySceneHandle = scene.handle;
         currentMapId = scene.name;
+        playerIdHash = string.IsNullOrWhiteSpace(nextPlayerIdHash) ? GetLocalPlayerIdHash() : nextPlayerIdHash;
+        patchId = string.IsNullOrWhiteSpace(nextPatchId) ? DefaultPatchId : nextPatchId;
+        policyMode = nextPolicyMode;
+        currentDifficulty = nextInitialDifficulty;
+        nextInitialDifficulty = null;
+        SessionId = Guid.NewGuid().ToString("N");
         startedAtReal = Time.realtimeSinceStartupAsDouble;
+        startedAtUtc = DateTime.UtcNow;
+        clockAtReal = startedAtReal;
+        combatRealSeconds = 0d;
+        unpausedSeconds = 0d;
+        activeInputUntil = startedAtReal;
+        waveButtonAvailableAt = null;
+        gameSpeed = GameManager.Instance != null ? GameManager.Instance.GameSpeed : Time.timeScale;
+        clockPaused = applicationPaused || Time.timeScale <= 0f;
+        upgradeInputAvailable = false;
+        inputSlices.Clear();
+        nextFlushAt = startedAtReal + 1d;
+        eventBufferDirty = false;
 
         string directory = System.IO.Path.Combine(Application.persistentDataPath, "Telemetry");
-        string fileName = string.Format(
-            "events_{0:yyyyMMdd_HHmmss}_{1}.jsonl",
-            DateTime.UtcNow,
-            SessionId
-        );
+        string fileName = string.Format("events_{0:yyyyMMdd_HHmmss}_{1}.jsonl", startedAtUtc, SessionId);
         filePath = System.IO.Path.Combine(directory, fileName);
 
         try
         {
             Directory.CreateDirectory(directory);
-            Record("session_start", record =>
-            {
-                record.mapId = scene.name;
-                record.clientBuild = Application.version;
-                record.deviceClass = SystemInfo.deviceType.ToString().ToLowerInvariant();
-            });
+            eventWriter = new StreamWriter(filePath, false, new System.Text.UTF8Encoding(false), 16384);
+            Record("session_start");
+            FlushEvents();
             Debug.Log("Telemetry event log: " + filePath, this);
         }
         catch (Exception exception)
@@ -267,11 +394,186 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         }
     }
 
+    private static string GetLocalPlayerIdHash()
+    {
+        string participantId = PlayerPrefs.GetString(LocalParticipantKey, string.Empty);
+        if (string.IsNullOrEmpty(participantId))
+        {
+            participantId = Guid.NewGuid().ToString("N");
+            PlayerPrefs.SetString(LocalParticipantKey, participantId);
+            PlayerPrefs.Save();
+        }
+
+        using (SHA256 sha256 = SHA256.Create())
+        {
+            byte[] hash = sha256.ComputeHash(Encoding.UTF8.GetBytes(participantId));
+            return BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
+        }
+    }
+
+    private void AdvanceClock(double now)
+    {
+        if (now <= clockAtReal)
+            return;
+
+        if (!sessionEnding && !sessionEnded)
+        {
+            if (!clockPaused)
+            {
+                double seconds = now - clockAtReal;
+                unpausedSeconds += seconds;
+                if (segmentOpen)
+                    combatRealSeconds += seconds;
+            }
+
+            if (IsInputAvailable)
+            {
+                double activityEnd = Math.Max(clockAtReal, Math.Min(now, activeInputUntil));
+                AppendInputSlice(clockAtReal, activityEnd, true);
+                AppendInputSlice(activityEnd, now, false);
+            }
+        }
+        clockAtReal = now;
+
+        double cutoff = now - IdleWindowSeconds;
+        int expired = 0;
+        while (expired < inputSlices.Count && inputSlices[expired].End <= cutoff)
+            expired++;
+        if (expired > 0)
+            inputSlices.RemoveRange(0, expired);
+    }
+
+    private void AppendInputSlice(double start, double end, bool active)
+    {
+        if (end <= start)
+            return;
+
+        int last = inputSlices.Count - 1;
+        if (last >= 0 && inputSlices[last].Active == active && inputSlices[last].End == start)
+        {
+            InputSlice slice = inputSlices[last];
+            slice.End = end;
+            inputSlices[last] = slice;
+            return;
+        }
+
+        inputSlices.Add(new InputSlice { Start = start, End = end, Active = active });
+    }
+
+    private bool IsInputAvailable => !applicationPaused && (!clockPaused || upgradeInputAvailable);
+
+    internal static void OnGameTimeScaleChanged(Scene scene, float configuredSpeed, bool upgradeInputAvailable)
+    {
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || SessionId == null || logger.sessionEnded ||
+            scene.handle != logger.gameplaySceneHandle)
+            return;
+
+        logger.AdvanceClock(Time.realtimeSinceStartupAsDouble);
+        logger.gameSpeed = configuredSpeed;
+        logger.clockPaused = logger.applicationPaused || Time.timeScale <= 0f;
+        logger.upgradeInputAvailable = upgradeInputAvailable;
+    }
+
+    internal static void SetApplicationPaused(bool paused)
+    {
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || logger.applicationPaused == paused)
+            return;
+
+        if (SessionId != null && !logger.sessionEnded)
+            logger.AdvanceClock(Time.realtimeSinceStartupAsDouble);
+
+        logger.applicationPaused = paused;
+        logger.clockPaused = paused || Time.timeScale <= 0f;
+    }
+
+    private void OnApplicationPause(bool paused)
+    {
+        SetApplicationPaused(paused);
+    }
+
+    internal static void RecordInputActivity()
+    {
+        if (!CanRecordInput)
+            return;
+
+        TelemetryEventLogger logger = Instance;
+        double now = Time.realtimeSinceStartupAsDouble;
+        logger.AdvanceClock(now);
+        logger.activeInputUntil = now + InputActivitySeconds;
+    }
+
+    internal static void SetWaveStartAvailable(bool available)
+    {
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || logger.sessionEnded || SessionId == null)
+            return;
+
+        if (available == logger.waveButtonAvailableAt.HasValue || logger.clockPaused)
+            return;
+
+        logger.AdvanceClock(Time.realtimeSinceStartupAsDouble);
+        logger.waveButtonAvailableAt = available ? logger.unpausedSeconds : (double?)null;
+    }
+
+    private void LateUpdate()
+    {
+        double now = Time.realtimeSinceStartupAsDouble;
+        if (!eventBufferDirty || now < nextFlushAt)
+            return;
+
+        nextFlushAt = now + 1d;
+        FlushEvents();
+    }
+
+    internal static void FlushPendingEvents()
+    {
+        Instance?.FlushEvents();
+    }
+
+    private void FlushEvents()
+    {
+        if (!eventBufferDirty || eventWriter == null)
+            return;
+
+        try
+        {
+            eventWriter.Flush();
+            eventBufferDirty = false;
+        }
+        catch (IOException exception)
+        {
+            Debug.LogError("Không flush được telemetry event: " + exception.Message, this);
+        }
+    }
+
+    private void CloseEventWriter()
+    {
+        try
+        {
+            eventWriter?.Dispose();
+        }
+        catch (IOException exception)
+        {
+            Debug.LogError("Không đóng được telemetry event log: " + exception.Message, this);
+        }
+        finally
+        {
+            eventWriter = null;
+            eventBufferDirty = false;
+        }
+    }
+
     private void OnDestroy()
     {
+        if (Instance != this)
+            return;
+
         SceneManager.sceneLoaded -= HandleSceneLoaded;
-        if (Instance == this)
-            Instance = null;
+        SceneManager.sceneUnloaded -= HandleSceneUnloaded;
+        EndSession("left", "left");
+        Instance = null;
     }
 
     private void OnApplicationQuit()
@@ -281,25 +583,53 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     public static void RecordSegmentStart(int wave)
     {
-        if (Instance == null || Instance.sessionEnded)
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || logger.sessionEnded || SessionId == null || wave <= 0)
             return;
 
-        Instance.activeSegmentId = string.Format("wave-{0:00}", wave);
-        Instance.segmentLeaks = default;
-        Instance.segmentOpen = true;
-        Instance.Record("segment_start", record =>
+        if (logger.activeWave >= wave)
+            return;
+        if (logger.segmentOpen)
+            logger.CloseSegment("unknown", false, "next_wave_before_close");
+
+        logger.AdvanceClock(Time.realtimeSinceStartupAsDouble);
+        logger.activeWave = wave;
+        logger.segmentLeaks = default;
+        logger.activeSegmentId = SegmentIdForWave(wave);
+        logger.segmentOpen = true;
+        logger.Record("segment_start", record =>
         {
-            record.segmentId = Instance.activeSegmentId;
-            record.objectiveId = DefaultObjectiveId;
             record.wave = wave;
             record.hasWave = true;
+            record.appliedDifficulty = record.currentDifficulty;
+            record.hasAppliedDifficulty = record.hasCurrentDifficulty;
+        });
+    }
+
+    // Gọi tại callback nút sau khi yêu cầu bắt đầu wave được chấp nhận.
+    public static void RecordWaveStartRequested()
+    {
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
+            return;
+
+        TelemetryEventLogger logger = Instance;
+        RecordInputActivity();
+        logger.AdvanceClock(Time.realtimeSinceStartupAsDouble);
+        double? availableAt = logger.waveButtonAvailableAt;
+        logger.waveButtonAvailableAt = null;
+        logger.Record("wave_start_requested", record =>
+        {
+            record.actionType = "wave_start";
+            record.hasReactionLatency = availableAt.HasValue;
+            if (availableAt.HasValue)
+                record.reactionLatency = (float)Math.Max(0d, logger.unpausedSeconds - availableAt.Value);
         });
         UserActionRecorded?.Invoke(false);
     }
 
     public static void RecordEnemySpawn(EnemyType enemyType, int wave, Vector3 position)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("enemy_spawn", record =>
@@ -315,13 +645,18 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     public static void RecordEnemyKill(EnemyType enemyType)
     {
-        if (Instance == null || Instance.sessionEnded)
+        RecordEnemyKill(enemyType, null);
+    }
+
+    public static void RecordEnemyKill(EnemyType enemyType, string attackerType)
+    {
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("enemy_kill", record =>
         {
             record.enemyType = enemyType.ToString();
-            record.attackerType = "unknown";
+            record.attackerType = attackerType;
         });
     }
 
@@ -332,7 +667,7 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     public static void RecordEnemyLeak(EnemyType enemyType, int damage, int hpLost, int hpAfter)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.sessionLeaks.Add(enemyType, hpLost);
@@ -344,7 +679,7 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     private static void WritePlayerHit(int damage, int hpAfter, EnemyType? enemyType, int? hpLost)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("player_hit", record =>
@@ -363,7 +698,7 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     public static void RecordDeath()
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("death", record =>
@@ -372,13 +707,12 @@ public sealed class TelemetryEventLogger : MonoBehaviour
             record.hp = GameManager.Instance != null ? GameManager.Instance.Hp : 0;
             record.hasHp = true;
         });
-        Instance.CloseSegment("lost", true);
         EndSession("lost", "lost");
     }
 
     public static void RecordTowerBuilt(TowerData towerData, Vector3 position)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("tower_build", record =>
@@ -388,12 +722,13 @@ public sealed class TelemetryEventLogger : MonoBehaviour
             record.hasCost = towerData != null;
             record.positionBucket = MakePositionBucket(position);
         });
+        RecordInputActivity();
         UserActionRecorded?.Invoke(false);
     }
 
     public static void RecordTowerUpgrade(TowerData towerData, int level)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("tower_upgrade", record =>
@@ -404,12 +739,13 @@ public sealed class TelemetryEventLogger : MonoBehaviour
             record.cost = towerData != null ? towerData.UpgradeCost : 0;
             record.hasCost = towerData != null;
         });
+        RecordInputActivity();
         UserActionRecorded?.Invoke(false);
     }
 
     public static void RecordInvalidAction(string actionType, string reason, TowerData towerData = null)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
         Instance.Record("invalid_action", record =>
@@ -422,6 +758,7 @@ public sealed class TelemetryEventLogger : MonoBehaviour
                 : (actionType == "tower_upgrade" ? towerData.UpgradeCost : towerData.Cost);
             record.hasCost = towerData != null;
         });
+        RecordInputActivity();
         UserActionRecorded?.Invoke(true);
     }
 
@@ -443,28 +780,77 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         string difficultyMaskJson,
         string modelVersion = null)
     {
-        if (Instance == null || Instance.sessionEnded)
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || !logger.segmentOpen)
             return;
 
-        Instance.Record("difficulty_applied", record =>
+        RecordDifficultyAppliedForWave(logger.activeWave, currentDifficulty, candidateDifficulty,
+            appliedDifficulty, policyMode, propensity, randomSeed, candidateSetJson, safeCheckpoint,
+            controllerVersion, difficultyVectorJson, difficultyMaskJson, modelVersion);
+    }
+
+    // Gọi sau khi Difficulty Manager áp dụng profile và trước khi spawn quái.
+    public static void RecordDifficultyAppliedForWave(
+        int wave,
+        int? currentDifficulty,
+        int? candidateDifficulty,
+        int appliedDifficulty,
+        string policyMode,
+        float? propensity,
+        int? randomSeed,
+        string candidateSetJson,
+        bool safeCheckpoint,
+        string controllerVersion,
+        string difficultyVectorJson,
+        string difficultyMaskJson,
+        string modelVersion = null)
+    {
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || logger.sessionEnded || SessionId == null || wave <= 0)
+            return;
+
+        if ((logger.segmentOpen && logger.activeWave != wave) ||
+            (logger.lastDifficultyWave != 0 && wave <= logger.lastDifficultyWave) ||
+            (!logger.segmentOpen && wave <= logger.activeWave))
         {
-            record.currentDifficulty = currentDifficulty;
-            record.hasCurrentDifficulty = true;
-            record.candidateDifficulty = candidateDifficulty;
-            record.hasCandidateDifficulty = true;
+            Debug.LogWarning("Difficulty decision không khớp ranh giới wave: " + wave, logger);
+            return;
+        }
+
+        if (propensity.HasValue && !(propensity.Value > 0f && propensity.Value <= 1f))
+        {
+            Debug.LogWarning("Propensity phải nằm trong khoảng (0, 1].", logger);
+            propensity = null;
+        }
+
+        logger.currentDifficulty = appliedDifficulty;
+        if (!string.IsNullOrEmpty(policyMode))
+            logger.policyMode = policyMode;
+        logger.lastDifficultyWave = wave;
+        logger.lastDecisionId = Guid.NewGuid().ToString("N");
+        logger.Record("difficulty_applied", record =>
+        {
+            record.segmentId = SegmentIdForWave(wave);
+            record.wave = wave;
+            record.hasWave = true;
+            record.decisionTime = record.elapsedRealSeconds;
+            record.hasDecisionTime = true;
+            record.currentDifficulty = currentDifficulty.GetValueOrDefault();
+            record.hasCurrentDifficulty = currentDifficulty.HasValue;
+            record.candidateDifficulty = candidateDifficulty.GetValueOrDefault();
+            record.hasCandidateDifficulty = candidateDifficulty.HasValue;
             record.appliedDifficulty = appliedDifficulty;
             record.hasAppliedDifficulty = true;
-            record.policyMode = policyMode;
-            record.propensity = propensity;
-            record.hasPropensity = true;
-            record.randomSeed = randomSeed;
-            record.hasRandomSeed = true;
+            record.propensity = propensity.GetValueOrDefault();
+            record.hasPropensity = propensity.HasValue;
+            record.randomSeed = randomSeed.GetValueOrDefault();
+            record.hasRandomSeed = randomSeed.HasValue;
             record.candidateSetJson = candidateSetJson;
             record.safeCheckpoint = safeCheckpoint;
             record.hasSafeCheckpoint = true;
             record.controllerVersion = controllerVersion;
             record.modelVersion = modelVersion;
-            record.decisionId = Guid.NewGuid().ToString("N");
+            record.decisionId = logger.lastDecisionId;
             record.difficultyVectorJson = difficultyVectorJson;
             record.difficultyMaskJson = difficultyMaskJson;
         });
@@ -472,52 +858,66 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     public static void RecordWaveCompleted(int wave)
     {
-        if (Instance == null || Instance.sessionEnded)
+        if (Instance == null || Instance.sessionEnded || SessionId == null)
             return;
 
-        if (!Instance.segmentOpen || Instance.activeSegmentId != string.Format("wave-{0:00}", wave))
+        if (!Instance.segmentOpen || Instance.activeWave != wave)
+        {
+            Debug.LogWarning("Bỏ qua wave completion vì thiếu segment_start khớp: " + wave, Instance);
             return;
+        }
 
-        Instance.CloseSegment("won", false);
+        Instance.completedWaves++;
+        Instance.CloseSegment("won", false, "wave_completed");
     }
 
     public static void EndSession(string reason, string outcomeRaw = null)
     {
-        if (Instance == null || Instance.sessionEnded || string.IsNullOrEmpty(Instance.filePath))
+        TelemetryEventLogger logger = Instance;
+        if (logger == null || logger.sessionEnded || SessionId == null)
             return;
 
-        if (Instance.segmentOpen)
-            Instance.CloseSegment(outcomeRaw ?? reason, true);
-
-        if (reason == "quit" || outcomeRaw == "quit")
+        string outcome = outcomeRaw ?? reason;
+        if (logger.segmentOpen)
         {
-            Instance.Record("quit", record =>
+            if (outcome == "won")
+                logger.completedWaves++;
+            logger.CloseSegment(outcome, true, reason);
+        }
+
+        logger.AdvanceClock(Time.realtimeSinceStartupAsDouble);
+        logger.sessionEnding = true;
+        logger.waveButtonAvailableAt = null;
+        if (outcome == "quit" || outcome == "crash" || outcome == "disconnect")
+        {
+            logger.Record(outcome, record =>
             {
                 record.reason = reason;
-                record.outcomeRaw = outcomeRaw ?? reason;
+                record.outcomeRaw = outcome;
             });
         }
 
-        Instance.Record("session_end", record =>
+        logger.Record("session_end", record =>
         {
             record.reason = reason;
-            record.outcomeRaw = outcomeRaw ?? reason;
-            Instance.sessionLeaks.WriteTo(record);
+            record.outcomeRaw = outcome;
+            logger.sessionLeaks.WriteTo(record);
         });
-        Instance.sessionEnded = true;
+        logger.sessionEnded = true;
+        logger.FlushEvents();
+        logger.CloseEventWriter();
     }
 
-    private void CloseSegment(string outcomeRaw, bool terminal)
+    private void CloseSegment(string outcomeRaw, bool terminal, string reason)
     {
         if (!segmentOpen || sessionEnded)
             return;
 
+        AdvanceClock(Time.realtimeSinceStartupAsDouble);
         if (outcomeRaw == "won" || outcomeRaw == "lost")
         {
             Record(outcomeRaw == "won" ? "objective_success" : "objective_failure", record =>
             {
-                record.segmentId = activeSegmentId;
-                record.objectiveId = DefaultObjectiveId;
                 record.outcomeRaw = outcomeRaw;
                 record.terminal = terminal;
                 record.hasTerminal = true;
@@ -526,15 +926,21 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
         Record("segment_end", record =>
         {
-            record.segmentId = activeSegmentId;
-            record.objectiveId = DefaultObjectiveId;
             record.outcomeRaw = outcomeRaw;
             record.terminal = terminal;
             record.hasTerminal = true;
-            record.reason = "wave_boundary_or_session_end";
+            record.reason = reason;
             segmentLeaks.WriteTo(record);
+            record.appliedDifficulty = record.currentDifficulty;
+            record.hasAppliedDifficulty = record.hasCurrentDifficulty;
         });
         segmentOpen = false;
+        activeSegmentId = null;
+    }
+
+    private static string SegmentIdForWave(int wave)
+    {
+        return string.Format("wave-{0:00}", wave);
     }
 
     private static string MakePositionBucket(Vector3 position)
@@ -547,24 +953,35 @@ public sealed class TelemetryEventLogger : MonoBehaviour
 
     private void Record(string eventType, Action<EventRecord> populate = null)
     {
-        if (string.IsNullOrEmpty(filePath))
+        if (eventWriter == null || sessionEnded)
             return;
 
+        double now = Time.realtimeSinceStartupAsDouble;
+        AdvanceClock(now);
         EventRecord record = new EventRecord
         {
             schemaVersion = SchemaVersion,
             eventId = Guid.NewGuid().ToString("N"),
             eventType = eventType,
             sessionId = SessionId,
-            playerIdHash = null,
+            playerIdHash = playerIdHash,
             runId = SessionId,
             matchId = SessionId,
-            mapId = SceneManager.GetActiveScene().name,
-            patchId = null,
-            recordedAtUtc = DateTime.UtcNow.ToString("O"),
-            elapsedRealSeconds = (float)(Time.realtimeSinceStartupAsDouble - startedAtReal),
+            mapId = currentMapId,
+            patchId = patchId,
+            clientBuild = Application.version,
+            deviceClass = SystemInfo.deviceType.ToString().ToLowerInvariant(),
+            recordedAtUtc = UtcAt(now).ToString("O"),
+            elapsedRealSeconds = (float)(now - startedAtReal),
+            phase = Phase,
+            gameSpeed = gameSpeed,
+            combatRealSeconds = (float)combatRealSeconds,
             segmentId = activeSegmentId,
-            objectiveId = DefaultObjectiveId
+            objectiveId = DefaultObjectiveId,
+            policyMode = policyMode,
+            currentDifficulty = currentDifficulty.GetValueOrDefault(),
+            hasCurrentDifficulty = currentDifficulty.HasValue,
+            decisionId = segmentOpen && lastDifficultyWave == activeWave ? lastDecisionId : null
         };
 
         populate?.Invoke(record);
@@ -572,7 +989,8 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         try
         {
             string line = SerializeEventRecordWithNulls(record);
-            File.AppendAllText(filePath, line + "\n");
+            eventWriter.WriteLine(line);
+            eventBufferDirty = true;
         }
         catch (Exception exception)
         {
@@ -603,11 +1021,13 @@ public sealed class TelemetryEventLogger : MonoBehaviour
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.positionBucket), string.IsNullOrEmpty(record.positionBucket));
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.candidateSetJson), string.IsNullOrEmpty(record.candidateSetJson));
 
+        json = SetJsonNullWhenMissing(json, nameof(EventRecord.decisionTime), !record.hasDecisionTime);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.wave), !record.hasWave);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.count), !record.hasCount);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.hp), !record.hasHp);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.hpMax), !record.hasHpMax);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.damage), !record.hasDamage);
+        json = SetJsonNullWhenMissing(json, nameof(EventRecord.reactionLatency), !record.hasReactionLatency);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.hpLost), !record.hasHpLost);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.enemiesLeaked), !record.hasLeakTotals);
         json = SetJsonNullWhenMissing(json, nameof(EventRecord.enemiesLeakedGreen), !record.hasLeakTotals);

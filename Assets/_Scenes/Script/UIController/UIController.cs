@@ -48,6 +48,7 @@ public class UIController : MonoBehaviour
     private Coroutine warningCoroutine;
 
     public bool IsGameplayBlocked =>isGameEnded || isGamePause || IsPanelOpen(UpgradePanel);
+    internal bool CanUseUpgradePanel => !isGameEnded && !isGamePause && IsPanelOpen(UpgradePanel);
 
     private void Awake()
     {
@@ -484,5 +485,6 @@ public class UIController : MonoBehaviour
             enemySpawn.CanStartNextWave;
 
         StartButton.interactable = canStart;
+        TelemetryEventLogger.SetWaveStartAvailable(StartButton.isActiveAndEnabled && StartButton.IsInteractable());
     }
 }

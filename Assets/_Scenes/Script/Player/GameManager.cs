@@ -132,6 +132,8 @@ public class GameManager : MonoBehaviour
     public void SetTimeScale(float scale)
     {
         Time.timeScale = Mathf.Max(0f, scale);
+        bool upgradeInputAvailable = UIController.Instance != null && UIController.Instance.CanUseUpgradePanel;
+        TelemetryEventLogger.OnGameTimeScaleChanged(gameObject.scene, gamespeed, upgradeInputAvailable);
     }
 
     public void SetGameSpeed(float newSpeed)
