@@ -43,6 +43,7 @@ public class UIController : MonoBehaviour
 
     private bool isGamePause;
     private bool isGameEnded;
+    private GameObject pauseDifficulty;
 
     private TowerShoot selectedTower;
     private Coroutine warningCoroutine;
@@ -64,6 +65,12 @@ public class UIController : MonoBehaviour
         SetPanelActive(LosePanel, false);
         SetPanelActive(UpgradePanel, false);
         SetPanelActive(winPanel, false);
+
+        if (pausePanel != null && transform is RectTransform canvas &&
+            CampaignProgress.GetMapNumber(gameObject.scene.name) > 0)
+        {
+            pauseDifficulty = CampaignMenuUI.CreatePauseDifficulty(canvas);
+        }
 
         if (warningText != null)
         {
@@ -195,6 +202,14 @@ public class UIController : MonoBehaviour
             return;
         }
 
+        int map = CampaignProgress.GetMapNumber(gameObject.scene.name);
+        if (map > 0)
+        {
+            CampaignProgress.RecordWin(map);
+            if (winPanel != null && winPanel.transform is RectTransform result)
+                CampaignMenuUI.ShowMapResult(result, map, GoMainMenu, RestartLevel);
+        }
+
         ShowPanel(winPanel);
     }
 
@@ -286,6 +301,8 @@ public class UIController : MonoBehaviour
 
     private void ApplyTimeScale()
     {
+        SetPanelActive(pauseDifficulty, isGamePause && !isGameEnded);
+
         if (GameManager.Instance == null) return;
 
         float scale = IsGameplayBlocked? 0f: GameManager.Instance.GameSpeed;

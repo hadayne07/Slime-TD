@@ -1,11 +1,19 @@
 ﻿using UnityEngine;
-using UnityEngine.SceneManagement;
 
 public class MainMenu : MonoBehaviour
 {
-   public void StartNewGame()
+    private RectTransform mapMenu;
+
+    public void StartNewGame()
     {
-        SceneManager.LoadScene("Map1");
+        if (mapMenu == null)
+        {
+            mapMenu = CampaignMenuUI.CreateMapMenu((RectTransform)transform,
+                map => CampaignProgress.TryLoadMap(map),
+                () => mapMenu.gameObject.SetActive(false));
+        }
+
+        mapMenu.gameObject.SetActive(true);
     }
 
     public void QuitTheGame()
